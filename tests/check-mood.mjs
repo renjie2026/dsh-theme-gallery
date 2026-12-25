@@ -14,11 +14,12 @@
  *   2. 源码层：卡片/座位/注入面/接线都在，且 mood 模块有界（一个 setTimeout、
  *      一个 resize listener、零 innerHTML、零主题服务写入）；
  *   3. 行为层：时段池边界、节日优先、日期种子洗牌、回绕不重复、5 等份几何、
+ *      方向缺省自右至左与 v1 存档一次性迁移（2026-10-31 用户定：句首先出现）、
  *      默认开（胶囊开关的缺省态）。
  *
  * ── 变异反证（硬性规则 9）────────────────────────────────────────────────────
  *
- * 每条关键断言都配了变异（M1–M10）：先证"变异真的改动了源码"，再证"断言翻红"。
+ * 每条关键断言都配了变异（M1–M14）：先证"变异真的改动了源码"，再证"断言翻红"。
  *
  * 运行：node tests/check-mood.mjs
  */
@@ -98,10 +99,10 @@ const moodRegion = real.slice(moodRegionStart, moodRegionEnd)
 
 /* ── 行为层沙箱：提取 mood 纯函数，喂桩 localStorage 执行 ──────────────────── */
 
-const MOOD_CONSTS = ['MOOD_WIDGET', 'MOOD_KEY', 'MOOD_POINTER_KEY', 'MOOD_SPEEDS',
+const MOOD_CONSTS = ['MOOD_WIDGET', 'MOOD_KEY', 'MOOD_STATE_VERSION', 'MOOD_POINTER_KEY', 'MOOD_SPEEDS',
   'MOOD_ZONE_GEOMETRY', 'MOOD_TIME_POOLS', 'MOOD_WINBTN_RESERVE', 'MOOD_MENU_GAP',
   'MOOD_FALLBACK_MENU_RIGHT', 'MOOD_CATEGORIES']
-const MOOD_FNS = ['sanitizeMoodLines', 'readMoodState', 'moodDateKey', 'moodMonthDay',
+const MOOD_FNS = ['sanitizeMoodLines', 'readMoodState', 'saveMoodState', 'moodDateKey', 'moodMonthDay',
   'moodPoolName', 'moodHolidayMatches', 'moodPicksFor', 'moodHash', 'mulberry32',
   'moodDayOrder', 'moodPointer', 'saveMoodPointer', 'moodNextLine', 'moodMenuRight', 'moodZoneRect']
 
@@ -128,7 +129,7 @@ function makeSandbox(source, window_) {
   for (const name of MOOD_FNS) parts.push(block(source, name))
   for (const name of MOOD_CONSTS) parts.push(`const ${name} = ${JSON.stringify(readConst(source, name))}`)
   parts.push('const MOOD_LINES = sanitizeMoodLines(BUNDLED_MOOD_LINES)')
-  parts.push('return { MOOD_LINES, sanitizeMoodLines, readMoodState, moodDateKey, moodMonthDay, '
+  parts.push('return { MOOD_LINES, sanitizeMoodLines, readMoodState, saveMoodState, moodDateKey, moodMonthDay, '
     + 'moodPoolName, moodHolidayMatches, moodPicksFor, moodDayOrder, moodNextLine, moodZoneRect, moodMenuRight, '
     + 'moodPointer, saveMoodPointer, '
     + 'MOOD_WIDGET, MOOD_KEY, MOOD_POINTER_KEY, MOOD_SPEEDS, MOOD_ZONE_GEOMETRY, MOOD_TIME_POOLS, '
@@ -251,12 +252,13 @@ check('诊断：moodLineOf 存在，警告以 ⚠ 开头、通过行带读数（
 
 check('内联语料经消毒后仍然可用（消毒器不丢好数据）',
   sandbox.MOOD_LINES.length === pack.lines.length)
-check('readMoodState 缺省 = 默认开 + 中速 + 自左至右 + 居中（用户定的"默认开"）',
+check('readMoodState 缺省 = 默认开 + 中速 + 自右至左 + 居中（"默认开"用户定；方向自右至左 2026-10-31 用户定：句首先出现）',
   (() => {
     const state = sandbox.readMoodState()
-    return state.on === true && state.speed === 'medium' && state.direction === 'ltr' && state.zone === 'center'
+    return state.on === true && state.speed === 'medium' && state.direction === 'rtl' && state.zone === 'center'
+      && state.v === 2
   })())
-check('readMoodState 坏 JSON / 非法字段逐项回缺省（不抛错、不采纳）',
+check('readMoodState 坏 JSON / 非法字段逐项回缺省（不抛错、不采纳；v1 与 v2 存档的坏方向都回自右至左）',
   (() => {
     const storage = makeStorage({ 'theme-gallery:mood': '{oops', 'theme-gallery:mood2': '{"on":true,"speed":"lightning"}' })
     const win = { localStorage: storage }
@@ -264,8 +266,34 @@ check('readMoodState 坏 JSON / 非法字段逐项回缺省（不抛错、不采
     const first = bad.readMoodState()
     storage.map.set('theme-gallery:mood', '{"on":true,"speed":"lightning","direction":"sideways","zone":"far-left"}')
     const second = bad.readMoodState()
+    storage.map.set('theme-gallery:mood', '{"v":2,"on":true,"speed":"lightning","direction":"sideways","zone":"far-left"}')
+    const third = bad.readMoodState()
     return first.on === true && first.speed === 'medium'
-      && second.speed === 'medium' && second.direction === 'ltr' && second.zone === 'center'
+      && second.speed === 'medium' && second.direction === 'rtl' && second.zone === 'center'
+      && third.speed === 'medium' && third.direction === 'rtl' && third.zone === 'center'
+  })())
+check('方向缺省迁移：v1 旧档（无 v 字段、方向是旧缺省 ltr 的年代）读成 rtl 且 v 升到 2，其余字段保留',
+  (() => {
+    const storage = makeStorage({ 'theme-gallery:mood': '{"on":true,"speed":"fast","direction":"ltr","zone":"left"}' })
+    const box = makeSandbox(real, { localStorage: storage })
+    const state = box.readMoodState()
+    return state.direction === 'rtl' && state.v === 2
+      && state.on === true && state.speed === 'fast' && state.zone === 'left'
+  })())
+check('迁移不误伤：v1 旧档里存的就是 rtl 时照旧 rtl；v2 存档显式选的 ltr 被尊重（迁移是一次性的）',
+  (() => {
+    const v1rtl = makeSandbox(real, { localStorage: makeStorage({ 'theme-gallery:mood': '{"on":true,"direction":"rtl"}' }) }).readMoodState()
+    const v2ltr = makeSandbox(real, { localStorage: makeStorage({ 'theme-gallery:mood': '{"v":2,"on":true,"direction":"ltr"}' }) }).readMoodState()
+    return v1rtl.direction === 'rtl' && v2ltr.direction === 'ltr' && v2ltr.v === 2
+  })())
+check('saveMoodState 落盘带 v:2：写盘即升版，此后显式方向定格、不再被读取层迁移',
+  (() => {
+    const storage = makeStorage()
+    const box = makeSandbox(real, { localStorage: storage })
+    box.saveMoodState({ direction: 'ltr' })
+    const blob = JSON.parse(storage.map.get('theme-gallery:mood'))
+    const after = box.readMoodState()
+    return blob.v === 2 && after.direction === 'ltr' && after.v === 2
   })())
 check('时段池边界（已确认）：05/11/22 整点归池，夜深含 0–4 点',
   sandbox.moodPoolName(5) === 'morning' && sandbox.moodPoolName(10) === 'morning'
@@ -461,6 +489,26 @@ const mutGeneral = embedScript.replace(
 check('M12 真的改动了脚本（建期枚举混回 general）', mutGeneral !== embedScript)
 check('M12：枚举混回 general 后"general 已废除"必须失败',
   !mutGeneral.includes("const MOOD_CATEGORIES = ['morning', 'day', 'night', 'holiday']"))
+
+// M13 迁移失效（把 v1 旧档当 v2 读——旧缺省 ltr 不再被迁到 rtl）
+const mutMigrate = real.replace(
+  'const version = parsed.v === MOOD_STATE_VERSION ? MOOD_STATE_VERSION : 1',
+  'const version = MOOD_STATE_VERSION')
+check('M13 真的改动了源码（版本判断被写死成 v2）', mutMigrate !== real)
+check('M13：v1 旧档不再被迁移后"方向缺省迁移"必须失败',
+  makeSandbox(mutMigrate, { localStorage: makeStorage({ 'theme-gallery:mood': '{"on":true,"direction":"ltr"}' }) })
+    .readMoodState().direction === 'ltr')
+
+// M14 落盘不升版（save 戳 v:1——迁移永远定格不下来，会反复翻转）
+const mutStamp = real.replace('...patch, v: MOOD_STATE_VERSION })', '...patch, v: 1 })')
+check('M14 真的改动了源码（saveMoodState 不再戳 v:2）', mutStamp !== real)
+check('M14：落盘带 v:1 后"写盘即升版"必须失败',
+  (() => {
+    const storage = makeStorage()
+    const box = makeSandbox(mutStamp, { localStorage: storage })
+    box.saveMoodState({ direction: 'ltr' })
+    return box.readMoodState().direction === 'ltr' && JSON.parse(storage.map.get('theme-gallery:mood')).v === 2
+  })() === false)
 
 /* ── 收尾 ─────────────────────────────────────────────────────────────────── */
 
